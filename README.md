@@ -1,6 +1,6 @@
 # PaperMarginNote
 
-PaperMarginNote 是一款运行在 Chrome 原生 PDF 阅读器旁的论文阅读辅助扩展。它不会替换浏览器内置的 PDF 阅读体验，而是通过 Side Panel 提供论文问答、选文翻译、引用追踪、外部知识检索，以及可持续维护的 Markdown 学习笔记。
+PaperMarginNote 是一款支持 PDF 与 HTML 论文页面的 Chrome 阅读辅助扩展。它通过 Side Panel 提供论文问答、选文翻译、引用追踪、外部知识检索，以及可持续维护的 Markdown 学习笔记。
 
 ## 产品预览
 
@@ -26,8 +26,10 @@ PaperMarginNote 是一款运行在 Chrome 原生 PDF 阅读器旁的论文阅读
 
 ## 功能特性
 
-- 在 Chrome PDF 阅读器旁打开约 400px 宽的论文问答侧边栏。
-- 选中 PDF 原文后，通过右键菜单翻译、解释或引用提问。
+- 在 PDF 阅读器或 HTML 论文页面旁打开约 400px 宽的论文问答侧边栏。
+- 根据响应文件签名与 Content-Type 自动解析 PDF 或 HTML 论文正文。
+- 建立章节标题、章节编号与起始页索引，支持按 `Introduction`、`Section 3.2` 或完整标题定向提问。
+- 选中论文原文后，通过右键菜单翻译、解释或引用提问。
 - 尝试将引用内容定位到对应页码和章节，并明确展示定位状态。
 - 支持“论文优先”和“外部知识”两种单次提问模式。
 - 支持 OpenAI API 及 OpenAI 兼容接口，可自定义 Base URL 和模型。
@@ -58,7 +60,7 @@ PaperMarginNote 是一款运行在 Chrome 原生 PDF 阅读器旁的论文阅读
 
 ### 阅读与提问
 
-1. 使用 Chrome 打开网络 PDF 或本地 PDF。
+1. 使用 Chrome 打开网络 PDF、本地 PDF 或 HTML 论文页面（例如 arXiv HTML）。
 2. 点击扩展图标打开侧边栏。
 3. 首次使用时打开设置，填写 API Base URL、API Key 和模型名称，并测试连接。
 4. 在输入框中直接询问论文内容；需要网络背景资料时，可为当前问题启用“外部知识”。

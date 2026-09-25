@@ -38,7 +38,7 @@ function validatedCitations(text: string, evidence: PaperTextChunk[]): Citation[
 
 export async function askModel(config: ApiConfig, messages: ChatMessage[], external: boolean, signal?: AbortSignal, evidence: PaperTextChunk[] = []): Promise<{ text: string; citations: Citation[] }> {
   if (!config.apiKey) throw new Error('请先配置 API Key');
-  const evidenceBlock = evidence.length ? `\n\n以下是扩展从当前 PDF 中检索出的真实原文。引用时只能使用对应编号 [P1]、[P2]，不得创造编号。没有充分依据时明确说明。\n${evidence.map((chunk,index)=>`\n[P${index+1}] Section: ${chunk.section || '未识别章节'}; Page: ${chunk.page}\n${chunk.text}`).join('\n')}` : '\n\n本次请求没有注入 PDF 原文。不得声称回答基于当前论文，也不得伪造论文引用。';
+  const evidenceBlock = evidence.length ? `\n\n以下是扩展从当前论文中检索出的真实原文。引用时只能使用对应编号 [P1]、[P2]，不得创造编号。没有充分依据时明确说明。\n${evidence.map((chunk,index)=>`\n[P${index+1}] Section: ${chunk.section || '未识别章节'}${chunk.page ? `; Page: ${chunk.page}` : ''}\n${chunk.text}`).join('\n')}` : '\n\n本次请求没有注入论文原文。不得声称回答基于当前论文，也不得伪造论文引用。';
   const system = `你是英文论文阅读助手。用简体中文回答，保留必要英文术语。区分当前论文原文、外部知识和模型推断。凡是依据当前论文作出的事实陈述，都必须在对应句末标注真实编号 [P1]、[P2]。${evidenceBlock}`;
   const input = messages.map(m => ({ role: m.role, content: m.citation ? `引用原文：${m.citation.text}\n\n${m.content}` : m.content }));
 

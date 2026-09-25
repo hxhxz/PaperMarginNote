@@ -1,12 +1,14 @@
 import * as pdfjs from 'pdfjs-dist';
 import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PaperContext } from './paper';
-import type { ParsedPaper, PaperTextChunk } from './types';
+import type { ParsedPaper, PaperSection, PaperTextChunk } from './types';
 import { getParsedPaper, putParsedPaper } from './pdfStore';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
 
-const SECTION_PATTERN = /\b(?:(\d+(?:\.\d+)*)\s+)?(abstract|introduction|related work|background|method(?:ology)?|approach|experiments?|results?|discussion|conclusion|limitations?)\b/i;
+const INDEX_VERSION = 2;
+const NAMED_SECTION_PATTERN = /^(?:(\d+(?:\.\d+)*)[.)]?\s+)?(abstract|introduction|related work|background|method(?:ology)?|approach|experiments?|evaluation|results?|discussion|conclusion|limitations?|references|appendix)(?:\s*[:.\-–—].*)?$/i;
+const NUMBERED_SECTION_PATTERN = /^(\d+(?:\.\d+)*)[.)]?\s+(.{2,120})$/;
 
 export function resolvePdfUrl(url: string): string {
   try {
@@ -22,45 +24,150 @@ function normalizeText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-function splitPage(paperId: string, page: number, text: string, section?: string): PaperTextChunk[] {
+type SectionHeading = { number?: string; title: string };
+
+function sectionId(number: string | undefined, title: string): string {
+  return `${number || 'unnumbered'}-${title.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-').replace(/^-|-$/g, '')}`;
+}
+
+function detectSectionHeading(value: string): SectionHeading | undefined {
+  const text = normalizeText(value).replace(/[\u00ad]/g, '');
+  if (!text || text.length > 140) return undefined;
+  const named = text.match(NAMED_SECTION_PATTERN);
+  if (named) return { number: named[1], title: named[2] };
+  const numbered = text.match(NUMBERED_SECTION_PATTERN);
+  if (!numbered) return undefined;
+  const title = numbered[2].replace(/[.\s]+$/, '');
+  const words = title.split(/\s+/);
+  if (words.length > 14 || /[?!;:]$/.test(title) || /^[a-z]/.test(title)) return undefined;
+  return { number: numbered[1], title };
+}
+
+function makeSection(heading: SectionHeading, page?: number): PaperSection {
+  return { id: sectionId(heading.number, heading.title), title: heading.title, number: heading.number, page };
+}
+
+function sectionLabel(section?: PaperSection): string | undefined {
+  return section ? `${section.number ? `${section.number} ` : ''}${section.title}` : undefined;
+}
+
+function splitText(paperId: string, locator: string, text: string, section?: PaperSection, page?: number): PaperTextChunk[] {
   const normalized = normalizeText(text);
   const size = 1600;
   const overlap = 180;
   const chunks: PaperTextChunk[] = [];
   for (let start = 0, index = 0; start < normalized.length; start += size - overlap, index += 1) {
     const end = Math.min(start + size, normalized.length);
-    chunks.push({ id: `${paperId}-p${page}-c${index}`, paperId, page, section, text: normalized.slice(start, end) });
+    chunks.push({ id: `${paperId}-${locator}-c${index}`, paperId, page, section: sectionLabel(section), sectionId: section?.id, sectionNumber: section?.number, text: normalized.slice(start, end) });
     if (end === normalized.length) break;
   }
   return chunks;
 }
 
-export async function parsePaper(context: PaperContext): Promise<ParsedPaper> {
-  const cached = await getParsedPaper(context.id);
-  if (cached?.url === context.url && cached.chunks.length) return cached;
+function isPdf(bytes: Uint8Array): boolean {
+  return new TextDecoder('ascii').decode(bytes.subarray(0, 5)) === '%PDF-';
+}
 
-  const pdfUrl = resolvePdfUrl(context.url);
-  if (!/^(https?:|file:)/i.test(pdfUrl)) throw new Error('当前标签不是可获取的 PDF 地址');
-  const response = await fetch(pdfUrl);
-  if (!response.ok) throw new Error(`PDF 下载失败（HTTP ${response.status}）`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
+function looksLikeHtml(contentType: string, text: string): boolean {
+  return contentType.includes('text/html') || /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(text);
+}
+
+async function parsePdf(context: PaperContext, bytes: Uint8Array): Promise<ParsedPaper> {
   const document = await pdfjs.getDocument({ data: bytes }).promise;
   const chunks: PaperTextChunk[] = [];
-  let currentSection: string | undefined;
+  const sections: PaperSection[] = [];
+  let currentSection: PaperSection | undefined;
 
   for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
     const page = await document.getPage(pageNumber);
     const content = await page.getTextContent();
-    const pageText = content.items.map(item => 'str' in item ? item.str : '').join(' ');
-    const match = pageText.match(SECTION_PATTERN);
-    if (match) currentSection = `${match[1] ? `${match[1]} ` : ''}${match[2]}`;
-    chunks.push(...splitPage(context.id, pageNumber, pageText, currentSection));
+    const lines: string[] = [];
+    let line = '';
+    for (const item of content.items) {
+      if (!('str' in item)) continue;
+      line += `${line ? ' ' : ''}${item.str}`;
+      if ('hasEOL' in item && item.hasEOL) {
+        if (normalizeText(line)) lines.push(normalizeText(line));
+        line = '';
+      }
+    }
+    if (normalizeText(line)) lines.push(normalizeText(line));
+
+    let block: string[] = [];
+    const flush = () => {
+      if (!block.length) return;
+      chunks.push(...splitText(context.id, `p${pageNumber}-b${chunks.length}`, block.join(' '), currentSection, pageNumber));
+      block = [];
+    };
+    for (const pageLine of lines) {
+      const heading = detectSectionHeading(pageLine);
+      if (heading) {
+        flush();
+        currentSection = makeSection(heading, pageNumber);
+        if (!sections.some(section => section.id === currentSection?.id)) sections.push(currentSection);
+      } else {
+        block.push(pageLine);
+      }
+    }
+    flush();
   }
 
   if (!chunks.length) throw new Error('PDF 没有可提取文字，可能是扫描版文档');
   const metadata = await document.getMetadata().catch(() => undefined);
   const metadataTitle = metadata && 'info' in metadata && typeof metadata.info === 'object' && metadata.info && 'Title' in metadata.info ? String(metadata.info.Title || '') : '';
-  const paper: ParsedPaper = { paperId: context.id, url: context.url, title: metadataTitle.trim() || context.title, pageCount: document.numPages, chunks, parsedAt: Date.now() };
+  return { paperId: context.id, url: context.url, title: metadataTitle.trim() || context.title, pageCount: document.numPages, sourceType: 'pdf', indexVersion: INDEX_VERSION, sections, chunks, parsedAt: Date.now() };
+}
+
+function parseHtml(context: PaperContext, html: string): ParsedPaper {
+  const document = new DOMParser().parseFromString(html, 'text/html');
+  const root = document.querySelector('article, .ltx_document, main') || document.body;
+  root.querySelectorAll('script, style, noscript, nav, header, footer, form, button, svg, canvas').forEach(element => element.remove());
+
+  const title = document.querySelector('meta[name="citation_title"]')?.getAttribute('content')?.trim()
+    || root.querySelector('h1')?.textContent?.trim()
+    || document.title.trim()
+    || context.title;
+  const chunks: PaperTextChunk[] = [];
+  const sections: PaperSection[] = [];
+  let currentSection: PaperSection | undefined;
+  let blockIndex = 0;
+
+  root.querySelectorAll('h1, h2, h3, h4, h5, h6, p, blockquote, pre, figcaption, table').forEach(element => {
+    if (element.parentElement?.closest('blockquote, pre, figcaption, table')) return;
+    const text = normalizeText(element.textContent || '');
+    if (!text) return;
+    if (/^H[1-6]$/.test(element.tagName)) {
+      const heading = detectSectionHeading(text) || { title: text };
+      currentSection = makeSection(heading);
+      if (!sections.some(section => section.id === currentSection?.id)) sections.push(currentSection);
+      return;
+    }
+    chunks.push(...splitText(context.id, `h${blockIndex}`, text, currentSection));
+    blockIndex += 1;
+  });
+
+  if (!chunks.length) throw new Error('HTML 页面中没有可提取的论文正文');
+  return { paperId: context.id, url: context.url, title, pageCount: 0, sourceType: 'html', indexVersion: INDEX_VERSION, sections, chunks, parsedAt: Date.now() };
+}
+
+export async function parsePaper(context: PaperContext): Promise<ParsedPaper> {
+  const cached = await getParsedPaper(context.id);
+  if (cached?.url === context.url && cached.indexVersion === INDEX_VERSION && cached.chunks.length) return cached;
+
+  const sourceUrl = resolvePdfUrl(context.url);
+  if (!/^(https?:|file:)/i.test(sourceUrl)) throw new Error('当前标签不是可获取的论文地址');
+  const response = await fetch(sourceUrl);
+  if (!response.ok) throw new Error(`论文下载失败（HTTP ${response.status}）`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  let paper: ParsedPaper;
+  if (isPdf(bytes)) {
+    paper = await parsePdf(context, bytes);
+  } else {
+    const html = new TextDecoder().decode(bytes);
+    if (!looksLikeHtml(contentType, html)) throw new Error(`暂不支持此论文格式${contentType ? `（${contentType.split(';')[0]}）` : ''}`);
+    paper = parseHtml(context, html);
+  }
   await putParsedPaper(paper);
   return paper;
 }
@@ -71,12 +178,25 @@ function terms(query: string): string[] {
 
 export function retrieveEvidence(paper: ParsedPaper, query: string, selection?: string, limit = 6): PaperTextChunk[] {
   const queryTerms = terms(query);
-  const requestedSection = ['introduction','abstract','related work','method','experiment','conclusion'].find(name => query.toLowerCase().includes(name));
+  const normalizedQuery = query.toLowerCase();
+  const numberMatch = normalizedQuery.match(/(?:section|chapter|第)\s*(\d+(?:\.\d+)*)(?:\s*(?:节|章))?/i)
+    || normalizedQuery.match(/\b(\d+(?:\.\d+)*)\s*(?:节|章)\b/)
+    || normalizedQuery.match(/\b(\d+(?:\.\d+)+)\b/);
+  const requestedNumber = numberMatch?.[1];
+  const requestedSectionIds = new Set((paper.sections || []).filter(section => {
+    if (requestedNumber && section.number === requestedNumber) return true;
+    const title = section.title.toLowerCase();
+    return title.length >= 3 && normalizedQuery.includes(title);
+  }).map(section => section.id));
+  const namedRequest = ['introduction','abstract','related work','background','methodology','method','approach','experiment','evaluation','results','discussion','conclusion','limitations','references']
+    .find(name => normalizedQuery.includes(name));
   const normalizedSelection = selection ? normalizeText(selection).toLowerCase().slice(0, 160) : '';
   return paper.chunks.map((chunk, index) => {
     const haystack = chunk.text.toLowerCase();
     let score = queryTerms.reduce((sum, term) => sum + (haystack.includes(term) ? Math.min(4, haystack.split(term).length - 1) : 0), 0);
-    if (requestedSection && chunk.section?.toLowerCase().includes(requestedSection)) score += 12;
+    if (requestedSectionIds.has(chunk.sectionId || '')) score += 60;
+    if (requestedNumber && chunk.sectionNumber === requestedNumber) score += 60;
+    if (namedRequest && chunk.section?.toLowerCase().includes(namedRequest)) score += 40;
     if (normalizedSelection && haystack.includes(normalizedSelection)) score += 30;
     if (index < 3) score += 0.25;
     return { chunk, score };

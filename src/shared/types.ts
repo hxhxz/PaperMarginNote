@@ -27,9 +27,18 @@ export type ChatMessage = {
 export type PaperTextChunk = {
   id: string;
   paperId: string;
-  page: number;
+  page?: number;
   section?: string;
+  sectionId?: string;
+  sectionNumber?: string;
   text: string;
+};
+
+export type PaperSection = {
+  id: string;
+  title: string;
+  number?: string;
+  page?: number;
 };
 
 export type ParsedPaper = {
@@ -37,6 +46,9 @@ export type ParsedPaper = {
   url: string;
   title: string;
   pageCount: number;
+  sourceType?: 'pdf' | 'html';
+  indexVersion?: number;
+  sections?: PaperSection[];
   chunks: PaperTextChunk[];
   parsedAt: number;
 };
