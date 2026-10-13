@@ -24,6 +24,15 @@ export type ChatMessage = {
   createdAt: number;
 };
 
+export type LearningSession = {
+  id: string;
+  paperId: string;
+  paperTitle: string;
+  messages: ChatMessage[];
+  startedAt: number;
+  endedAt: number;
+};
+
 export type PaperTextChunk = {
   id: string;
   paperId: string;

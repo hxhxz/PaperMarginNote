@@ -3,13 +3,32 @@ import { ArrowLeft, ArrowRight, ArrowUp, CheckCircle2, CircleStop, FileText, Sea
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { askModel, summarizeLearning, testConnection } from '../shared/api';
-import { defaultApiConfig, loadApiConfig, loadChat, loadKnowledge, makeVersion, saveApiConfig, saveChat, saveKnowledge } from '../shared/storage';
+import { defaultApiConfig, loadApiConfig, loadChat, loadKnowledge, makeVersion, saveApiConfig, saveChat, saveKnowledge, saveLearningSession } from '../shared/storage';
 import type { ApiConfig, ChatMessage, Citation } from '../shared/types';
 import { createPaperContext, type PaperContext } from '../shared/paper';
 import { parsePaper, retrieveEvidence } from '../shared/pdf';
 import type { ParsedPaper, PaperTextChunk } from '../shared/types';
 
-type PendingSelection = { text: string; action: string; pageUrl: string; tabTitle?: string; createdAt: number };
+type PendingSelection = { tabId: number; text: string; action: string; pageUrl: string; tabTitle?: string; createdAt: number };
+
+const pendingSelectionKey = (tabId:number) => `pendingSelection:${tabId}`;
+
+const escapeMarkdown = (value:string) => value.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const formatCitation = (citation:Citation, index?:number) => {
+  const label=citation.sourceLabel||(`引用${index===undefined?'':index+1}`);
+  const location=[citation.section,citation.page?`Page ${citation.page}`:undefined,citation.url].filter(Boolean).join(' · ');
+  return `**${escapeMarkdown(label)}${location?`（${escapeMarkdown(location)}）`:''}**\n\n> ${escapeMarkdown(citation.text).replace(/\n/g,'\n> ')}`;
+};
+function appendFullSession(markdown:string, messages:ChatMessage[], endedAt:number):string {
+  const timestamp=new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'}).format(endedAt);
+  const transcript=messages.map((message,index)=>{
+    const title=message.role==='user'?`问题 ${Math.floor(index/2)+1}`:'回答';
+    const citations=[...(message.citation?[message.citation]:[]),...(message.citations||[])];
+    const citationBlock=citations.length?`\n\n#### 引用原文与来源\n\n${citations.map(formatCitation).join('\n\n')}`:'';
+    return `### ${title}\n\n${message.content}${citationBlock}`;
+  }).join('\n\n');
+  return `${markdown.trim()}\n\n## 完整问答记录 · ${timestamp}\n\n${transcript||'本次学习没有产生问答。'}\n`;
+}
 
 function Header({ onSettings, onKnowledge, onFinish, busy }: { onSettings:()=>void; onKnowledge:()=>void; onFinish:()=>void; busy:boolean }) {
   return <header className="side-header"><h1>论文问答</h1><div className="header-actions">
@@ -36,13 +55,48 @@ function ChatView({ onSettings }: { onSettings:()=>void }) {
   const [parsedPaper,setParsedPaper]=useState<ParsedPaper>(); const [parseStatus,setParseStatus]=useState<'loading'|'ready'|'error'>('loading'); const [parseMessage,setParseMessage]=useState('正在读取当前论文…');
   const abortRef=useRef<AbortController>();
   const composingRef=useRef(false);
-  async function activatePaper(context:PaperContext){setPaper(context);setParsedPaper(undefined);setParseStatus('loading');setParseMessage('正在读取当前论文…');loadChat(context.id).then(setMessages);try{const parsed=await parsePaper(context);setParsedPaper(parsed);setPaper({...context,title:parsed.title});setParseStatus('ready');setParseMessage(parsed.sourceType==='html'?'已读取 HTML 全文，可基于原文问答':`已读取 ${parsed.pageCount} 页，可基于原文问答`);}catch(error){setParseStatus('error');setParseMessage((error as Error).message);}}
-  useEffect(()=>{chrome.tabs.query({active:true,currentWindow:true}).then(([tab])=>{if(!tab)return;activatePaper(createPaperContext(tab.url||'unknown-pdf',tab.title||''));});chrome.storage?.session?.get('pendingSelection').then(({pendingSelection})=>{if(pendingSelection) applySelection(pendingSelection);});
-    const listener=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{if(area==='session'&&changes.pendingSelection?.newValue) applySelection(changes.pendingSelection.newValue);}; chrome.storage?.onChanged?.addListener(listener); return()=>chrome.storage?.onChanged?.removeListener(listener);
+  const activePaperIdRef=useRef('');
+  const activeTabIdRef=useRef<number>();
+  const activationRef=useRef(0);
+  const finishSessionIdRef=useRef<string>();
+  async function activatePaper(context:PaperContext){
+    if(context.id===activePaperIdRef.current)return;
+    activePaperIdRef.current=context.id;
+    const activation=++activationRef.current;
+    abortRef.current?.abort();
+    setLoading(false);setCitation(undefined);setQuestion('');setPaper(context);setParsedPaper(undefined);setParseStatus('loading');setParseMessage('正在读取当前论文…');
+    const savedMessages=await loadChat(context.id);
+    if(activation!==activationRef.current)return;
+    setMessages(savedMessages);
+    try{const parsed=await parsePaper(context);if(activation!==activationRef.current)return;setParsedPaper(parsed);setPaper({...context,title:parsed.title});setParseStatus('ready');setParseMessage(parsed.sourceType==='html'?'已读取 HTML 全文，可基于原文问答':`已读取 ${parsed.pageCount} 页，可基于原文问答`);}catch(error){if(activation!==activationRef.current)return;setParseStatus('error');setParseMessage((error as Error).message);}
+  }
+  async function activateTab(tab:chrome.tabs.Tab){if(!tab.id)return;activeTabIdRef.current=tab.id;await activatePaper(createPaperContext(tab.url||'unknown-pdf',tab.title||''));if(activeTabIdRef.current!==tab.id)return;const key=pendingSelectionKey(tab.id);const pending=await chrome.storage?.session?.get(key);if(pending?.[key])applySelection(pending[key]);}
+  useEffect(()=>{chrome.tabs.query({active:true,currentWindow:true}).then(([tab])=>{if(tab)activateTab(tab);});
+    const selectionListener=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{if(area!=='session')return;for(const [key,change] of Object.entries(changes)){if(key.startsWith('pendingSelection:')&&change.newValue&&(change.newValue as PendingSelection).tabId===activeTabIdRef.current)applySelection(change.newValue as PendingSelection);}};
+    const activatedListener=({tabId,windowId}:chrome.tabs.TabActiveInfo)=>{chrome.windows.getCurrent().then(window=>{if(window.id===windowId)chrome.tabs.get(tabId).then(activateTab);});};
+    const updatedListener=(tabId:number,changeInfo:chrome.tabs.TabChangeInfo,tab:chrome.tabs.Tab)=>{if(tabId===activeTabIdRef.current&&(changeInfo.url||changeInfo.title))activateTab(tab);};
+    chrome.storage?.onChanged?.addListener(selectionListener);chrome.tabs.onActivated.addListener(activatedListener);chrome.tabs.onUpdated.addListener(updatedListener);
+    return()=>{chrome.storage?.onChanged?.removeListener(selectionListener);chrome.tabs.onActivated.removeListener(activatedListener);chrome.tabs.onUpdated.removeListener(updatedListener);};
   },[]);
-  function applySelection(value:PendingSelection){const context=createPaperContext(value.pageUrl||'unknown-pdf',value.tabTitle||'');if(context.id!==paper.id)activatePaper(context);setCitation({text:value.text,kind:'paper'}); if(value.action==='translate')setQuestion('请翻译这段内容，并解释它在当前语境中的含义。'); if(value.action==='explain')setQuestion('请解释这段内容的概念、推理过程和作用。'); chrome.storage?.session?.remove('pendingSelection');}
+  function applySelection(value:PendingSelection){const context=createPaperContext(value.pageUrl||'unknown-pdf',value.tabTitle||'');if(context.id!==activePaperIdRef.current)activatePaper(context);setCitation({text:value.text,kind:'paper'}); if(value.action==='translate')setQuestion('请翻译这段内容，并解释它在当前语境中的含义。'); if(value.action==='explain')setQuestion('请解释这段内容的概念、推理过程和作用。'); chrome.storage?.session?.remove(pendingSelectionKey(value.tabId));}
   async function send(){const text=question.trim();if(!text||loading)return;const originalCitation=citation;const user:ChatMessage={id:crypto.randomUUID(),role:'user',content:text,citation:originalCitation,createdAt:Date.now()};const next=[...messages,user];setMessages(next);setQuestion('');setCitation(undefined);setLoading(true);abortRef.current=new AbortController();try{await saveChat(paper.id,next);const config=await loadApiConfig();let evidence:PaperTextChunk[]=parsedPaper?retrieveEvidence(parsedPaper,text,originalCitation?.text):[];if(!evidence.length&&originalCitation)evidence=[{id:`${paper.id}-selection-${user.id}`,paperId:paper.id,page:0,text:originalCitation.text}];const result=await askModel(config,next,external,abortRef.current.signal,evidence);const evidenceKind=result.citations.length?'paper':external?'external':'model';const assistant:ChatMessage={id:crypto.randomUUID(),role:'assistant',content:result.text,citations:result.citations,evidenceKind,createdAt:Date.now()};const done=[...next,assistant];setMessages(done);await saveChat(paper.id,done);}catch(error){if((error as Error).name!=='AbortError'){const failed:ChatMessage={id:crypto.randomUUID(),role:'assistant',content:`无法生成回答：${(error as Error).message}`,evidenceKind:'model',createdAt:Date.now()};const done=[...next,failed];setMessages(done);await saveChat(paper.id,done);}}finally{setLoading(false);}}
-  async function finish(){setFinishing(true);try{const [config,record]=await Promise.all([loadApiConfig(),loadKnowledge(paper.id,paper.title)]);const markdown=await summarizeLearning(config,messages,record.markdown);await saveKnowledge(makeVersion(record,markdown,'合并本次学习：新增理解与待解决问题','auto'));await saveChat(paper.id,[]);setMessages([]);chrome.runtime?.sendMessage({type:'OPEN_KNOWLEDGE',paperId:paper.id,title:paper.title});}finally{setFinishing(false);}}
+  async function finish(){
+    setFinishing(true);
+    const endedAt=Date.now();
+    const sessionId=finishSessionIdRef.current||(finishSessionIdRef.current=crypto.randomUUID());
+    try{
+      const snapshot=structuredClone(messages);
+      await saveLearningSession({id:sessionId,paperId:paper.id,paperTitle:paper.title,messages:snapshot,startedAt:snapshot[0]?.createdAt??endedAt,endedAt});
+      const [config,record]=await Promise.all([loadApiConfig(),loadKnowledge(paper.id,paper.title)]);
+      const summary=await summarizeLearning(config,snapshot,record.markdown);
+      const markdown=appendFullSession(summary,snapshot,endedAt);
+      await saveKnowledge(makeVersion(record,markdown,'合并本次学习：已保存完整问答与全部引用','auto'));
+      await saveChat(paper.id,[]);
+      setMessages([]);
+      finishSessionIdRef.current=undefined;
+      chrome.runtime?.sendMessage({type:'OPEN_KNOWLEDGE',paperId:paper.id,title:paper.title});
+    }finally{setFinishing(false);}
+  }
   function openKnowledge(){chrome.runtime?.sendMessage({type:'OPEN_KNOWLEDGE',paperId:paper.id,title:paper.title});}
   return <div className="side-shell"><Header onSettings={onSettings} onKnowledge={openKnowledge} onFinish={finish} busy={finishing}/><main className="chat-body"><Conversation messages={messages}/></main><div className={`paper-status ${parseStatus}`}>{parseMessage}</div><section className={`composer-wrap ${citation?'with-citation':'compact'}`}><div className="composer">{citation&&<CitationAttachment citation={citation} onRemove={()=>setCitation(undefined)}/>}<textarea value={question} onChange={e=>setQuestion(e.target.value)} placeholder={citation?'基于这段原文提问…':'输入论文问题…'} onCompositionStart={()=>{composingRef.current=true}} onCompositionEnd={()=>{composingRef.current=false}} onKeyDown={e=>{const composing=composingRef.current||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229;if(e.key==='Enter'&&!e.shiftKey&&!composing){e.preventDefault();send();}}}/><div className="composer-divider"/><div className="composer-tools"><span className="mode active">论文优先</span><button className={`mode ${external?'active':''}`} onClick={()=>setExternal(v=>!v)}><Search size={14}/>外部知识</button>{loading?<button className="send" onClick={()=>abortRef.current?.abort()}><CircleStop size={16}/></button>:<button className="send" onClick={send} disabled={!question.trim()}><ArrowUp size={17}/></button>}</div></div></section>{finishing&&<div className="busy-layer">正在整理本次学习并创建版本…</div>}</div>;
 }

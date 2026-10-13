@@ -14,11 +14,14 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab?.id || !info.selectionText) return;
 
+  const selectionKey = `pendingSelection:${tab.id}`;
+
   // sidePanel.open must be invoked synchronously from the context-menu user
   // gesture. Awaiting storage first makes Chrome discard the gesture token.
   const openPanel = chrome.sidePanel.open({ tabId: tab.id });
   const saveSelection = chrome.storage.session.set({
-    pendingSelection: {
+    [selectionKey]: {
+      tabId: tab.id,
       text: info.selectionText,
       action: info.menuItemId,
       pageUrl: info.pageUrl || tab.url || '',

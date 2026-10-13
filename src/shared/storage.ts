@@ -1,8 +1,9 @@
-import type { ApiConfig, ChatMessage, KnowledgeRecord, KnowledgeVersion } from './types';
+import type { ApiConfig, ChatMessage, KnowledgeRecord, KnowledgeVersion, LearningSession } from './types';
 
 const API_KEY = 'articleRead.api';
 const CHAT_KEY = 'articleRead.chat.v2';
 const KNOWLEDGE_KEY = 'articleRead.knowledge';
+const SESSION_KEY = 'articleRead.learningSessions.v1';
 
 const canUseChrome = typeof chrome !== 'undefined' && Boolean(chrome.storage?.local);
 
@@ -28,6 +29,21 @@ export async function loadChat(paperId: string): Promise<ChatMessage[]> {
 export async function saveChat(paperId: string, value: ChatMessage[]): Promise<void> {
   const all = await getValue<Record<string, ChatMessage[]>>(CHAT_KEY, {});
   await setValue(CHAT_KEY, { ...all, [paperId]: value });
+}
+
+export async function saveLearningSession(session: LearningSession): Promise<void> {
+  const all = await getValue<Record<string, LearningSession[]>>(SESSION_KEY, {});
+  const sessions = all[session.paperId] ?? [];
+  const existingIndex = sessions.findIndex(item => item.id === session.id);
+  const next = existingIndex === -1
+    ? [session, ...sessions]
+    : sessions.map(item => item.id === session.id ? session : item);
+  await setValue(SESSION_KEY, { ...all, [session.paperId]: next });
+}
+
+export async function loadLearningSessions(paperId: string): Promise<LearningSession[]> {
+  const all = await getValue<Record<string, LearningSession[]>>(SESSION_KEY, {});
+  return all[paperId] ?? [];
 }
 
 const initialMarkdown = (title: string) => `# ${title}\n\n> 本文档由 Article Read 根据当前论文的阅读与问答记录生成。\n\n## 一句话定位\n\n待本次学习结束后生成。\n\n## 核心概念\n\n待补充。\n\n## 学习记录\n\n- 人工编辑内容会被保护，不会在自动合并时静默删除。\n`;

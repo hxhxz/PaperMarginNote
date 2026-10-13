@@ -6,7 +6,7 @@ import { getParsedPaper, putParsedPaper } from './pdfStore';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
 
-const INDEX_VERSION = 2;
+const INDEX_VERSION = 3;
 const NAMED_SECTION_PATTERN = /^(?:(\d+(?:\.\d+)*)[.)]?\s+)?(abstract|introduction|related work|background|method(?:ology)?|approach|experiments?|evaluation|results?|discussion|conclusion|limitations?|references|appendix)(?:\s*[:.\-–—].*)?$/i;
 const NUMBERED_SECTION_PATTERN = /^(\d+(?:\.\d+)*)[.)]?\s+(.{2,120})$/;
 
@@ -56,10 +56,22 @@ function splitText(paperId: string, locator: string, text: string, section?: Pap
   const size = 1600;
   const overlap = 180;
   const chunks: PaperTextChunk[] = [];
-  for (let start = 0, index = 0; start < normalized.length; start += size - overlap, index += 1) {
-    const end = Math.min(start + size, normalized.length);
+  for (let start = 0, index = 0; start < normalized.length; index += 1) {
+    const hardEnd = Math.min(start + size, normalized.length);
+    let end = hardEnd;
+    if (hardEnd < normalized.length) {
+      const window = normalized.slice(start + Math.floor(size * 0.65), hardEnd);
+      const sentenceBreaks = [...window.matchAll(/[.!?。！？;；]\s+/g)];
+      const lastSentence = sentenceBreaks.at(-1);
+      if (lastSentence?.index !== undefined) end = start + Math.floor(size * 0.65) + lastSentence.index + lastSentence[0].length;
+      else {
+        const lastSpace = window.lastIndexOf(' ');
+        if (lastSpace > 0) end = start + Math.floor(size * 0.65) + lastSpace + 1;
+      }
+    }
     chunks.push({ id: `${paperId}-${locator}-c${index}`, paperId, page, section: sectionLabel(section), sectionId: section?.id, sectionNumber: section?.number, text: normalized.slice(start, end) });
     if (end === normalized.length) break;
+    start = Math.max(start + 1, end - overlap);
   }
   return chunks;
 }
@@ -176,7 +188,7 @@ function terms(query: string): string[] {
   return [...new Set((query.toLowerCase().match(/[a-z][a-z0-9-]{2,}|[\u4e00-\u9fa5]{2,}/g) || []))];
 }
 
-export function retrieveEvidence(paper: ParsedPaper, query: string, selection?: string, limit = 6): PaperTextChunk[] {
+export function retrieveEvidence(paper: ParsedPaper, query: string, selection?: string, limit = 8): PaperTextChunk[] {
   const queryTerms = terms(query);
   const normalizedQuery = query.toLowerCase();
   const numberMatch = normalizedQuery.match(/(?:section|chapter|第)\s*(\d+(?:\.\d+)*)(?:\s*(?:节|章))?/i)
@@ -191,7 +203,7 @@ export function retrieveEvidence(paper: ParsedPaper, query: string, selection?: 
   const namedRequest = ['introduction','abstract','related work','background','methodology','method','approach','experiment','evaluation','results','discussion','conclusion','limitations','references']
     .find(name => normalizedQuery.includes(name));
   const normalizedSelection = selection ? normalizeText(selection).toLowerCase().slice(0, 160) : '';
-  return paper.chunks.map((chunk, index) => {
+  const ranked = paper.chunks.map((chunk, index) => {
     const haystack = chunk.text.toLowerCase();
     let score = queryTerms.reduce((sum, term) => sum + (haystack.includes(term) ? Math.min(4, haystack.split(term).length - 1) : 0), 0);
     if (requestedSectionIds.has(chunk.sectionId || '')) score += 60;
@@ -199,6 +211,17 @@ export function retrieveEvidence(paper: ParsedPaper, query: string, selection?: 
     if (namedRequest && chunk.section?.toLowerCase().includes(namedRequest)) score += 40;
     if (normalizedSelection && haystack.includes(normalizedSelection)) score += 30;
     if (index < 3) score += 0.25;
-    return { chunk, score };
-  }).sort((a,b) => b.score - a.score).slice(0, limit).map(item => item.chunk);
+    return { chunk, score, index };
+  }).sort((a,b) => b.score - a.score);
+  const selectedIndexes:number[]=[];
+  for(const item of ranked){
+    if(selectedIndexes.length>=limit)break;
+    if(!selectedIndexes.includes(item.index))selectedIndexes.push(item.index);
+    if(item.score>=30){
+      for(const adjacent of [item.index-1,item.index+1]){
+        if(adjacent>=0&&adjacent<paper.chunks.length&&!selectedIndexes.includes(adjacent)&&selectedIndexes.length<limit)selectedIndexes.push(adjacent);
+      }
+    }
+  }
+  return selectedIndexes.map(index=>paper.chunks[index]);
 }
