@@ -1,4 +1,4 @@
-import type { ApiConfig, ChatMessage, Citation, PaperTextChunk } from './types';
+import type { ApiConfig, ChatMessage, Citation, KnowledgeRecord, PaperTextChunk } from './types';
 
 const trimSlash = (value: string) => value.replace(/\/+$/, '');
 const MAX_EVIDENCE_CHARS = 10_000;
@@ -97,12 +97,13 @@ function validatedCitations(text: string, evidence: PaperTextChunk[]): Citation[
 
 export async function askModel(config: ApiConfig, messages: ChatMessage[], external: boolean, signal?: AbortSignal, evidence: PaperTextChunk[] = []): Promise<{ text: string; citations: Citation[] }> {
   if (!config.apiKey) throw new Error('请先配置 API Key');
-  if (!messages.length) throw new Error('没有可发送的问题');
-  const {recent,memory,current}=buildConversationContext(messages);
+  const activeMessages=messages.filter(message=>!message.discarded);
+  if (!activeMessages.length) throw new Error('没有可发送的问题');
+  const {recent,memory,current}=buildConversationContext(activeMessages);
   const {block:evidenceBlock,chunks:sentEvidence}=buildEvidenceContext(evidence);
   const evidenceInstruction=evidenceBlock?'当前问题附带了从论文检索出的原文证据。只能使用其中真实存在的 [P1]、[P2] 等编号引用；没有充分依据时明确说明。':'本次请求没有论文原文证据，不得声称回答基于当前论文，也不得伪造论文引用。';
   const memoryInstruction=memory?`\n\n更早对话的压缩记忆（仅用于保持话题连续，不作为论文证据）：\n${memory}`:'';
-  const system = `你是英文论文阅读助手。用简体中文回答，保留必要英文术语。区分当前论文原文、外部知识和模型推断。${evidenceInstruction}${memoryInstruction}`;
+  const system = `你是英文论文阅读助手。用简体中文回答，保留必要英文术语。区分当前论文原文、外部知识和模型推断。数学公式使用标准 LaTeX：短公式用 $...$，较长或关键公式独占一行并用 $$...$$；每个公式分隔符必须成对闭合，正文、引用编号和 Markdown 强调不得放入公式分隔符内。${evidenceInstruction}${memoryInstruction}`;
   const currentContent=`${currentMessageContent(current)}${evidenceBlock?`\n\n<当前问题的论文原文证据>\n${evidenceBlock}\n</当前问题的论文原文证据>`:''}`;
   const input:ModelMessage[]=[...recent,{role:current.role,content:currentContent}];
 
@@ -130,13 +131,42 @@ export async function askModel(config: ApiConfig, messages: ChatMessage[], exter
 }
 
 export async function summarizeLearning(config: ApiConfig, messages: ChatMessage[], currentMarkdown: string): Promise<string> {
-  if (!messages.length || !config.apiKey) return `${currentMarkdown}\n\n## 本次新增理解\n\n- 本次会话已结束，后续可在编辑模式中补充学习记录。\n`;
+  const activeMessages=messages.filter(message=>!message.discarded);
+  if (!activeMessages.length || !config.apiKey) return `${currentMarkdown}\n\n## 本次新增理解\n\n- 本次会话已结束，后续可在编辑模式中补充学习记录。\n`;
   const archiveStart=currentMarkdown.indexOf('\n## 完整问答记录 ·');
   const knowledge=archiveStart===-1?currentMarkdown:currentMarkdown.slice(0,archiveStart);
   const archivedTranscripts=archiveStart===-1?'':currentMarkdown.slice(archiveStart).trim();
-  const compactConversation=messages.map(m => `${m.role}: ${clip(m.content,1200)}${m.citation ? `\n用户引用：${clip(m.citation.text,800)}` : ''}${m.citations?.length ? `\n引用位置：${m.citations.map(c => `${c.sourceLabel||'引用'} ${c.section||''} ${c.page?`Page ${c.page}`:''}`).join('；')}` : ''}`).join('\n');
-  const prompt = `请根据以下论文学习对话更新 Markdown 知识文档。保留人工编辑内容，不要删除已有事实；新增“本次新增理解”和“待解决问题”。完整逐字问答与引用由程序另行保存，因此不要在输出中重复对话全文。只输出完整 Markdown。\n\n现有知识摘要：\n${clip(knowledge,14000)}\n\n本次对话：\n${clip(compactConversation,12000)}`;
+  const compactConversation=activeMessages.map(m => `${m.role}: ${clip(m.content,1200)}${m.citation ? `\n用户引用：${clip(m.citation.text,800)}` : ''}${m.citations?.length ? `\n引用位置：${m.citations.map(c => `${c.sourceLabel||'引用'} ${c.section||''} ${c.page?`Page ${c.page}`:''}`).join('；')}` : ''}`).join('\n');
+  const prompt = `请根据以下论文学习对话更新 Markdown 知识文档。保留人工编辑内容，不要删除已有事实；新增“本次新增理解”和“待解决问题”。完整逐字问答与引用由程序另行保存，因此不要在输出中重复对话全文。数学公式使用标准 LaTeX：短公式用 $...$，较长或关键公式独占一行并用 $$...$$；每个公式分隔符必须成对闭合，正文、引用编号和 Markdown 强调不得放入公式分隔符内。只输出完整 Markdown。\n\n现有知识摘要：\n${clip(knowledge,14000)}\n\n本次对话：\n${clip(compactConversation,12000)}`;
   const result = await askModel(config, [{ id: 'summary', role: 'user', content: prompt, createdAt: Date.now() }], false);
   const summary=result.text.replace(/^```markdown\s*|```$/g, '').trim();
   return archivedTranscripts?`${summary}\n\n${archivedTranscripts}`:summary;
+}
+
+export async function classifyKnowledgeRecords(config:ApiConfig,records:KnowledgeRecord[]):Promise<Array<{paperId:string;domain:string;keywords:string[]}>>{
+  if(!config.apiKey)throw new Error('请先在侧边栏配置模型 API Key');
+  if(!records.length)return [];
+  const documents=records.map(record=>({
+    paperId:record.paperId,
+    title:record.title,
+    existingDomain:record.domain,
+    existingKeywords:record.keywords,
+    content:clip(record.markdown.replace(/\n## 完整问答记录 ·[\s\S]*$/,''),2400),
+  }));
+  const prompt=`请整理以下论文知识文档的领域与关键词。先从全部论文中建立一致、精简的领域体系，含义相同的领域必须合并为同一个中文名称；含义相同或近似的关键词也使用统一写法。每篇论文只能有一个领域，领域控制在 2-8 个汉字；关键词保留 3-6 个，优先使用通行的中文或英文术语。已有分类仅供参考，可以合并或纠正。\n\n只输出 JSON 数组，不要 Markdown，不要解释。每项格式：{"paperId":"原值","domain":"领域","keywords":["关键词"]}。不得改动 paperId，也不得遗漏论文。\n\n${JSON.stringify(documents)}`;
+  const result=await askModel(config,[{id:'knowledge-classification',role:'user',content:prompt,createdAt:Date.now()}],false);
+  const raw=result.text.replace(/^```(?:json)?\s*/i,'').replace(/```\s*$/,'').trim();
+  let parsed:unknown;
+  try{parsed=JSON.parse(raw);}catch{throw new Error('模型返回的分类格式无法解析，请重试');}
+  if(!Array.isArray(parsed))throw new Error('模型未返回有效的分类列表');
+  const validIds=new Set(records.map(record=>record.paperId));
+  const items=parsed.flatMap(item=>{
+    if(!item||typeof item!=='object')return [];
+    const value=item as Record<string,unknown>;
+    if(typeof value.paperId!=='string'||!validIds.has(value.paperId)||typeof value.domain!=='string')return [];
+    const keywords=Array.isArray(value.keywords)?value.keywords.filter((keyword):keyword is string=>typeof keyword==='string').map(keyword=>keyword.trim()).filter(Boolean).slice(0,6):[];
+    return [{paperId:value.paperId,domain:value.domain.trim().slice(0,24)||'未分类',keywords:[...new Set(keywords)]}];
+  });
+  if(items.length!==records.length)throw new Error('模型返回的分类不完整，请重试');
+  return items;
 }

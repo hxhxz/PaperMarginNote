@@ -114,3 +114,22 @@
 .markdown-answer th {
   background: #f2f5f5;
 }
+
+.markdown-answer .katex {
+  font-size: 1em;
+}
+
+.markdown-answer .katex-display {
+  max-width: 100%;
+  margin: 13px 0;
+  padding: 11px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f7f9f8;
+}
+
+.markdown-answer .katex-display > .katex {
+  min-width: max-content;
+}

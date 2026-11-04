@@ -21,6 +21,7 @@ export type ChatMessage = {
   citation?: Citation;
   citations?: Citation[];
   evidenceKind?: 'paper' | 'external' | 'model';
+  discarded?: boolean;
   createdAt: number;
 };
 
@@ -67,7 +68,7 @@ export type KnowledgeVersion = {
   version: number;
   markdown: string;
   summary: string;
-  source: 'auto' | 'manual' | 'restore';
+  source: 'auto' | 'manual' | 'restore' | 'import';
   createdAt: number;
 };
 
@@ -77,4 +78,7 @@ export type KnowledgeRecord = {
   markdown: string;
   updatedAt: number;
   versions: KnowledgeVersion[];
+  domain?: string;
+  keywords?: string[];
+  classifiedAt?: number;
 };

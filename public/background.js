@@ -36,6 +36,11 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === 'OPEN_KNOWLEDGE_LIST') {
+    chrome.tabs.create({ url: chrome.runtime.getURL('knowledge.html') });
+    sendResponse({ ok: true });
+    return;
+  }
   if (message?.type === 'OPEN_KNOWLEDGE') {
     const query = new URLSearchParams({
       paperId: message.paperId || 'unknown',

@@ -53,9 +53,28 @@ export async function loadKnowledge(paperId: string, title = '未命名论文'):
   return all[paperId] ?? { paperId, title, markdown: initialMarkdown(title), updatedAt: Date.now(), versions: [] };
 }
 
+export async function loadKnowledgeRecords(): Promise<KnowledgeRecord[]> {
+  const all = await getValue<Record<string, KnowledgeRecord>>(KNOWLEDGE_KEY, {});
+  return Object.values(all)
+    .filter(record => record.versions.length > 0)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
 export async function saveKnowledge(record: KnowledgeRecord): Promise<void> {
   const all = await getValue<Record<string, KnowledgeRecord>>(KNOWLEDGE_KEY, {});
   await setValue(KNOWLEDGE_KEY, { ...all, [record.paperId]: record });
+}
+
+export async function saveKnowledgeClassifications(items: Array<{paperId:string;domain:string;keywords:string[]}>): Promise<KnowledgeRecord[]> {
+  const all = await getValue<Record<string, KnowledgeRecord>>(KNOWLEDGE_KEY, {});
+  const classifiedAt = Date.now();
+  for (const item of items) {
+    const record = all[item.paperId];
+    if (!record) continue;
+    all[item.paperId] = { ...record, domain: item.domain, keywords: item.keywords, classifiedAt };
+  }
+  await setValue(KNOWLEDGE_KEY, all);
+  return Object.values(all).filter(record => record.versions.length > 0).sort((a,b) => b.updatedAt-a.updatedAt);
 }
 
 export function makeVersion(record: KnowledgeRecord, markdown: string, summary: string, source: KnowledgeVersion['source']): KnowledgeRecord {
