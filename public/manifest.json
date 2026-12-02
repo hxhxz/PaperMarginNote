@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Article Read",
   "description": "在 PDF 与 HTML 论文页面旁进行论文问答、外部知识检索与学习总结。",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "permissions": ["sidePanel", "contextMenus", "storage", "activeTab", "tabs"],
   "optional_host_permissions": ["https://*/*", "http://*/*", "file:///*"],
   "background": { "service_worker": "background.js", "type": "module" },

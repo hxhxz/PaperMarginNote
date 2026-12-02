@@ -44,7 +44,7 @@ PaperMarginNote 是一款支持 PDF 与 HTML 论文页面的 Chrome 阅读辅助
 
 下载最新的可安装版本：
 
-[PaperMarginNote-v0.1.0.zip](https://github.com/hxhxz/PaperMarginNote/raw/main/PaperMarginNote-v0.1.0.zip)
+[PaperMarginNote-v0.2.0.zip](https://github.com/hxhxz/PaperMarginNote/raw/main/PaperMarginNote-v0.2.0.zip)
 
 下载后解压，在 Chrome 扩展管理页面中加载解压后的目录即可，也可以按照下方步骤从源码构建。
 
