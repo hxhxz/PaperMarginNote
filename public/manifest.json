@@ -4,7 +4,8 @@
   "description": "在 PDF 与 HTML 论文页面旁进行论文问答、外部知识检索与学习总结。",
   "version": "0.2.0",
   "permissions": ["sidePanel", "contextMenus", "storage", "activeTab", "tabs"],
-  "optional_host_permissions": ["https://*/*", "http://*/*", "file:///*"],
+  "host_permissions": ["file:///*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_title": "打开 Article Read" },
   "side_panel": { "default_path": "sidepanel.html" }

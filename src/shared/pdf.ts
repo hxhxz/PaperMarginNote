@@ -17,7 +17,7 @@ export function resolvePdfUrl(url: string): string {
   try {
     const parsed = new URL(url);
     const nested = parsed.searchParams.get('file');
-    return nested ? decodeURIComponent(nested) : url;
+    return nested || url;
   } catch {
     return url;
   }
@@ -237,16 +237,39 @@ function parseHtml(context: PaperContext, html: string): ParsedPaper {
   return { paperId: context.id, url: context.url, title, pageCount: 0, sourceType: 'html', indexVersion: INDEX_VERSION, sections, chunks, parsedAt: Date.now() };
 }
 
+async function readPaperSource(sourceUrl: string): Promise<{ bytes: Uint8Array; contentType: string }> {
+  if (new URL(sourceUrl).protocol === 'file:') {
+    if (!await chrome.extension.isAllowedFileSchemeAccess()) {
+      throw new Error('请在 Chrome 扩展程序详情页开启“允许访问文件网址”，然后重新打开论文侧边栏。');
+    }
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open('GET', sourceUrl);
+      request.responseType = 'arraybuffer';
+      request.onload = () => {
+        if (request.response instanceof ArrayBuffer) {
+          resolve({ bytes: new Uint8Array(request.response), contentType: (request.getResponseHeader('Content-Type') || '').toLowerCase() });
+        } else reject(new Error('未能读取本地论文内容。'));
+      };
+      request.onerror = () => reject(new Error('无法读取本地论文，请确认文件仍在原位置且可读取。'));
+      request.send();
+    });
+  }
+  const response = await fetch(sourceUrl);
+  if (!response.ok) throw new Error(`论文下载失败（HTTP ${response.status}）`);
+  return {
+    bytes: new Uint8Array(await response.arrayBuffer()),
+    contentType: (response.headers.get('content-type') || '').toLowerCase()
+  };
+}
+
 export async function parsePaper(context: PaperContext): Promise<ParsedPaper> {
   const cached = await getParsedPaper(context.id);
   if (cached?.url === context.url && cached.indexVersion === INDEX_VERSION && cached.chunks.length) return cached;
 
   const sourceUrl = resolvePdfUrl(context.url);
   if (!/^(https?:|file:)/i.test(sourceUrl)) throw new Error('当前标签不是可获取的论文地址');
-  const response = await fetch(sourceUrl);
-  if (!response.ok) throw new Error(`论文下载失败（HTTP ${response.status}）`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const { bytes, contentType } = await readPaperSource(sourceUrl);
   let paper: ParsedPaper;
   if (isPdf(bytes)) {
     paper = await parsePdf(context, bytes);
